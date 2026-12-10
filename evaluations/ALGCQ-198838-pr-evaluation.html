@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PR Evaluation — ALGCQ-198838 Stickiness Fixes</title>
+<style>
+:root {
+  --bg:#f3f6fb;--panel:#fff;--ink:#172033;--muted:#64748b;--line:#dbe3ef;
+  --blue:#1d4ed8;--blue-soft:#eaf1ff;--teal:#0f766e;--teal-soft:#e8f8f5;
+  --amber:#a15c00;--amber-soft:#fffbeb;--red:#b42318;--red-soft:#fff0ee;
+  --green:#166534;--green-soft:#ecfdf5;--nav:#10233f;
+  --code-bg:#f6f8fc;--code-line:#d9e2f1;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 "Segoe UI",Tahoma,sans-serif}
+nav{position:fixed;top:0;left:0;bottom:0;width:240px;background:var(--nav);overflow-y:auto;padding:20px 0 40px;z-index:50}
+nav .brand{padding:0 18px 14px;margin-bottom:8px;border-bottom:1px solid rgba(255,255,255,.12);color:#9db6d9;font-size:11px;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
+nav .grp{padding:12px 18px 3px;color:#7f9cc4;font-size:10px;font-weight:800;letter-spacing:.1em;text-transform:uppercase}
+nav a{display:block;padding:5px 18px;color:#d6e3f5;font-size:13px;text-decoration:none;border-left:3px solid transparent}
+nav a:hover,nav a.active{background:rgba(255,255,255,.07);border-left-color:#5eead4;color:#fff}
+main{margin-left:240px;max-width:1060px;padding:32px 32px 70px}
+.hero{background:linear-gradient(135deg,#10233f 0%,#1d4f99 60%,#0f766e 100%);color:#fff;border-radius:16px;padding:28px 32px;margin-bottom:22px}
+.hero h1{margin:0 0 8px;font-size:26px}
+.hero p{margin:0;color:#d9e8ff;font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}
+.chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:3px 11px;font-size:12px;font-weight:600}
+section{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:24px 28px;margin-bottom:18px;scroll-margin-top:16px}
+h2{margin:0 0 14px;font-size:20px;color:#1d4a8f;display:flex;align-items:center;gap:10px}
+h2 .n{display:inline-grid;place-items:center;min-width:28px;height:28px;padding:0 6px;border-radius:7px;background:var(--blue-soft);color:var(--blue);font-size:12px;font-weight:800}
+h3{margin:20px 0 6px;font-size:16px;color:#1e3a7a}
+p{margin:0 0 9px}
+ul,ol{margin:6px 0 10px;padding-left:22px}
+li{margin:4px 0}
+code{background:#edf3ff;border:1px solid #cddbf7;border-radius:4px;padding:1px 5px;font:.87em Consolas,"Courier New",monospace;color:#1f4585}
+pre{background:var(--code-bg);border:1px solid var(--code-line);border-radius:10px;padding:14px 16px;margin:8px 0 12px;overflow-x:auto;font:12.5px/1.6 Consolas,"Courier New",monospace;color:#1e293b}
+pre .add{background:#e6f6ea;color:#14532d;display:block}
+pre .del{background:#fdecea;color:#7f1d1d;text-decoration:line-through;display:block;opacity:.8}
+pre .ctx{color:#6b7280}
+.note{border-left:4px solid var(--blue);background:var(--blue-soft);border-radius:7px;padding:10px 14px;margin:10px 0}
+.note.ok{border-color:var(--teal);background:var(--teal-soft)}
+.note.warn{border-color:var(--amber);background:var(--amber-soft)}
+.note.fix{border-color:#166534;background:#ecfdf5}
+.note p{margin:0}
+table{width:100%;border-collapse:collapse;margin:8px 0 14px;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th{background:#f3f7fd;color:#2e4f86;font-size:12px;text-transform:uppercase;letter-spacing:.04em;font-weight:700}
+tr:last-child td{border-bottom:none}
+.tag{display:inline-block;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:800;margin-right:4px}
+.tag.ok{background:var(--green-soft);color:var(--green)}
+.tag.warn{background:var(--amber-soft);color:var(--amber)}
+.tag.fix{background:#ecfdf5;color:#166534}
+.tag.pr{background:var(--blue-soft);color:var(--blue)}
+.ref{font-family:Consolas,monospace;font-size:12px;color:var(--muted)}
+footer{text-align:right;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:14px;margin-top:30px}
+@media(max-width:860px){nav{display:none}main{margin-left:0;padding:16px 12px 40px}}
+</style>
+</head>
+<body>
+<nav>
+  <div class="brand">PR Evaluation</div>
+  <div class="grp">Overview</div>
+  <a href="#summary">Summary</a>
+  <a href="#problem-statement">Problem Statement</a>
+  <div class="grp">Problem 1 — Portal</div>
+  <a href="#p1-capture">Cookie Capture</a>
+  <a href="#p1-sem">SEM Connection</a>
+  <a href="#p1-chrome">Chrome Handoff</a>
+  <a href="#p1-mpexe">mp.exe Injection</a>
+  <div class="grp">Problem 2 — DVAS</div>
+  <a href="#p2-entryb">Entry B (NativeBridge)</a>
+  <a href="#p2-entrya">Entry A (Web)</a>
+  <a href="#p2-logout">Logout Cleanup</a>
+  <div class="grp">Findings</div>
+  <a href="#f1">Finding 1 — Portal JS path</a>
+  <a href="#f2">Finding 2 — DVAS JS dedup</a>
+  <div class="grp">Verdict</div>
+  <a href="#verdict">Verdict Table</a>
+</nav>
+
+<main>
+
+<div class="hero">
+  <h1>PR Evaluation: ALGCQ-198838 Stickiness Fixes</h1>
+  <p>Code-only review: every claim cites file:line from the PR diffs. Anything not visible in the code is marked <strong>Can't say based on code</strong>.</p>
+  <div class="chips">
+    <span class="chip">PR #24282 — Portal handoff page</span>
+    <span class="chip">PR #24284 — NativeBridge portal affinity</span>
+    <span class="chip">PR #24292 — NativeBridge DVAS affinity</span>
+    <span class="chip">PR #5332 (ri-client-workspace) — DVAS web client</span>
+  </div>
+</div>
+
+<!-- ═══════════════════ SUMMARY ═══════════════════ -->
+<section id="summary">
+  <h2><span class="n">0</span> Executive Summary</h2>
+  <table>
+    <tr><th>Problem</th><th>Addressed?</th><th>PRs</th><th>Notes</th></tr>
+    <tr>
+      <td>Portal (WebView2 → Chrome) stickiness on AWS ALB</td>
+      <td><span class="tag ok">✅ Yes</span></td>
+      <td><span class="tag pr">24282</span> <span class="tag pr">24284</span></td>
+      <td>3-second fail-open timeout on cookie capture; portal hand-off page accepts any same-origin path — <strong>Finding 1</strong></td>
+    </tr>
+    <tr>
+      <td>mp.exe SEM SignalR portal stickiness</td>
+      <td><span class="tag ok">✅ Yes</span></td>
+      <td><span class="tag pr">24284</span></td>
+      <td><code>PortalAffinityCookies</code> applied to both transport options request and SignalR connection</td>
+    </tr>
+    <tr>
+      <td>mp.exe WebView2 / WinINet browser stickiness</td>
+      <td><span class="tag ok">✅ Yes</span></td>
+      <td><span class="tag pr">24284</span></td>
+      <td>Capability handshake via named Windows event; seeds both WebView2 and WinINet paths</td>
+    </tr>
+    <tr>
+      <td>DVAS Entry B — NativeBridge <code>Product=DVAS</code></td>
+      <td><span class="tag ok">✅ Yes</span></td>
+      <td><span class="tag pr">24292</span> <span class="tag pr">5332</span></td>
+      <td>10-second wait for api/Create; hard failure if <code>WaitForViewer</code> finds no pending create</td>
+    </tr>
+    <tr>
+      <td>DVAS Entry A — Web login</td>
+      <td><span class="tag ok">✅ Yes</span></td>
+      <td><span class="tag pr">5332</span></td>
+      <td><code>credentials: "include"</code> on api/Create; DVAS JS missing duplicate-name guard — <strong>Finding 2</strong></td>
+    </tr>
+  </table>
+  <div class="note warn"><p><strong>2 findings require attention before merge</strong> — see <a href="#f1">Finding 1</a> and <a href="#f2">Finding 2</a>. Both carry fixes.</p></div>
+</section>
+
+<!-- ═══════════════════ PROBLEM STATEMENT ═══════════════════ -->
+<section id="problem-statement">
+  <h2><span class="n">1</span> Problem Statement (recap)</h2>
+  <p>Multiple portal nodes and DVAS nodes sit behind AWS ALBs. Session state is node-local. Two independent failure paths exist:</p>
+  <table>
+    <tr><th></th><th>Problem 1 — NativeBridge / mp.exe</th><th>Problem 2 — DVAS / svmp.exe</th></tr>
+    <tr><td><strong>Login browser</strong></td><td>WebView2 (embedded in NativeBridge)</td><td>Browser (web) or NativeBridge (<code>Product=DVAS</code>)</td></tr>
+    <tr><td><strong>Viewer browser</strong></td><td>Chrome (VueExplorer)</td><td>Chrome (WP webclient)</td></tr>
+    <tr><td><strong>Root cause</strong></td><td>WebView2 and Chrome have separate cookie jars — ALB affinity cookie from login never reaches Chrome</td><td>api/Create call establishes affinity to DVAS node A; WP webclient opens as a new browser with no cookie → hits DVAS node B</td></tr>
+    <tr><td><strong>Failure</strong></td><td>Study open from VueExplorer does not reach mp.exe</td><td>WP webclient cannot find WP Reference (wrong DVAS node)</td></tr>
+  </table>
+</section>
+
+<!-- ═══════════════════ PROBLEM 1 — PORTAL ═══════════════════ -->
+<section id="p1-capture">
+  <h2><span class="n">2</span> Problem 1 — Portal affinity cookie capture from WebView2</h2>
+  <span class="tag pr">PR #24284</span>
+  <div class="note ok"><p><strong>Correct.</strong></p></div>
+
+  <p><code>LoginForm.cs:1544–1582</code> adds <code>CaptureAffinityCookies()</code>. It calls <code>loginBrowserComponent.GetCookiesAsync()</code> to read WebView2 cookies, then <code>GetPortalAffinityNamePatterns()</code> to verify the server has affinity enabled, then <code>LoadBalancerAffinityCookies.Select()</code> to retain only <code>AWSALB</code>/<code>AWSALBCORS</code> cookies.</p>
+
+  <p>Triggered inside <code>CompleteLogin()</code> (<code>LoginForm.cs:1584–1623</code>), which is awaited before <code>_setSession()</code> — NativeBridge does not proceed until cookies are captured or the timeout expires.</p>
+
+  <div class="note warn"><p><strong>Timeout:</strong> <code>AffinityCookieReadTimeout = TimeSpan.FromSeconds(3)</code> (<code>LoginForm.cs:1450</code>). If WebView2 is slow, login continues <strong>without affinity cookies</strong> (fail-open). Session works but may land on a different portal node.</p></div>
+
+  <p>Capture is gated on <code>CapturePortalAffinity</code>, set only when <code>Product == "dv"</code> (<code>NativeBridge.Main/Program.cs:485</code>). Correct — WebView2 portal cookies are irrelevant for <code>Product=DVAS</code>.</p>
+</section>
+
+<section id="p1-sem">
+  <h2><span class="n">3</span> Problem 1 — Portal affinity injected into SEM SignalR connection</h2>
+  <span class="tag pr">PR #24284</span>
+  <div class="note ok"><p><strong>Correct.</strong></p></div>
+  <p><code>SEMServices.cs</code> passes <code>PortalAffinityCookies = Globals.gAffinityCookies</code> in <code>TransportOptions</code>.</p>
+  <p><code>SessionManagerSignalRTransport.cs:1714</code> applies them to the transport options HTTP request via <code>LoadBalancerAffinityCookies.ApplyTo(request, Options.PortalAffinityCookies)</code>.</p>
+  <p><code>SessionManagerSignalRTransport.cs:1728–1731</code> applies them to the SignalR connection via <code>LoadBalancerAffinityCookies.AddTo(options.Cookies, new Uri(Options.SessionManagerURL), Options.PortalAffinityCookies)</code>. Both the initial HTTP probe and the WebSocket upgrade carry the affinity cookie, pinning both to Portal node 1.</p>
+</section>
+
+<section id="p1-chrome">
+  <h2><span class="n">4</span> Problem 1 — VueExplorer Chrome handoff via portal hand-off page</h2>
+  <span class="tag pr">PR #24282</span> <span class="tag pr">PR #24284</span>
+  <div class="note ok"><p><strong>Correct</strong> — with one finding (see <a href="#f1">Finding 1</a>).</p></div>
+  <p><code>SEMURLWindowLauncher.cs:1942</code> calls <code>BrowserAffinityHandoff.BuildLaunchUrl(url, out handoffPage, out cookieNames)</code> before launching Chrome. <code>BuildLaunchUrl</code> (<code>BrowserAffinityHandoff.cs:1091–1183</code>) builds a URL to <code>/Archive/LbAffinityHandoff.html</code> with the affinity cookie in the URL fragment.</p>
+  <p>The hand-off JS (<code>LbAffinityHandoff.js:1–35</code>, PR #24282) reads the fragment, validates cookies against <code>/^(AWSALB|AWSALBCORS)$/</code> and a cookie-value character-set regex, writes them via <code>document.cookie</code>, then calls <code>window.location.replace(target)</code>. A deduplication guard (<code>written[name]</code>, line 24) ensures each cookie name is written at most once.</p>
+  <p><code>Web.config</code> (PR #24282) allows unauthenticated access to both <code>LbAffinityHandoff.html</code> and <code>LbAffinityHandoff.js</code>.</p>
+</section>
+
+<section id="p1-mpexe">
+  <h2><span class="n">5</span> Problem 1 — mp.exe receives portal affinity cookies via <code>LoginEx</code></h2>
+  <span class="tag pr">PR #24284</span>
+  <div class="note ok"><p><strong>Correct.</strong></p></div>
+  <p><code>ViewerSessionManager.cs:724–727</code> calls <code>MpAffinityCookieBundle.EncodeForReceiver()</code> and passes the result as <code>lb_affinity_cookies</code> in the <code>LoginEx</code> COM parameter map.</p>
+
+  <h3>Capability handshake</h3>
+  <p><code>MpAffinityCookieBundle.SupportsBundle()</code> (<code>MpAffinityCookieBundle.cs:662–676</code>):</p>
+  <ol>
+    <li>Opens the target process by PID with <code>QueryLimitedInformation</code></li>
+    <li>Calls <code>QueryFullProcessImageName</code> to verify the executable is <code>mp.exe</code></li>
+    <li>Calls <code>EventWaitHandle.TryOpenExisting</code> for <code>Local\MP.LoginEx.AffinityCookies.v1.&lt;pid&gt;</code></li>
+    <li>Calls <code>GetExitCodeProcess</code> and returns <code>true</code> only if exit code is <code>259</code> (<code>STILL_ACTIVE</code>)</li>
+  </ol>
+  <p><code>CMPMainBase::GetMyPID</code> (<code>CMPMainBase.cpp:941–962</code>) creates the named event on first call, signalling capability. This prevents injection into an unexpected process that happened to reuse the PID.</p>
+
+  <h3>Cookie injection into mp.exe browsers</h3>
+  <p><code>CMPMainBase::LoginEx</code> (<code>CMPMainBase.cpp:914–924</code>) calls <code>UTLApp_BrowserComponentCreator::SetAffinityCookies(affinityCookies.c_str())</code> and clears with <code>nullptr</code> on login failure, preventing stale cookies.</p>
+  <p><code>AffinityBrowserCookies.SeedWebView()</code> (<code>AffinityBrowserCookies.cs:72–99</code>) injects into WebView2's <code>CookieManager</code> before navigation. <code>AffinityBrowserCookies.SeedLegacy()</code> (<code>AffinityBrowserCookies.cs:101–135</code>) uses <code>InternetSetCookieEx</code> (WinINet) for the legacy <code>WebBrowserWrapper</code>. Both are called before navigation in <code>WebViewWrapper.cs:366–368</code> and <code>WebBrowserWrapper.cs:253–254</code>.</p>
+  <p>A <code>SeededProfiles</code> set (<code>AffinityBrowserCookies.cs:46</code>) prevents re-seeding the same WebView2 profile twice.</p>
+</section>
+
+<!-- ═══════════════════ PROBLEM 2 — DVAS ═══════════════════ -->
+<section id="p2-entryb">
+  <h2><span class="n">6</span> Problem 2 — DVAS Entry B: NativeBridge <code>Product=DVAS</code></h2>
+  <span class="tag pr">PR #24292</span> <span class="tag pr">PR #5332</span>
+  <div class="note ok"><p><strong>Correct</strong> — with one caveat on sequencing (see note below).</p></div>
+
+  <h3>Step 1: Enable-switch from server config</h3>
+  <p><code>LoginForm.cs:204–241</code> (PR #24292) adds <code>ConfigureDvasAffinity()</code>. It fetches transport options via <code>GET /sessionHub/api/transportOptions/?session_id_sso=…</code>, parses the JSON, calls <code>LoadBalancerAffinityCookies.IsEnabledInCfg()</code>, and if enabled, sets <code>BrowserAffinityHandoff.NamePatterns</code>. Awaited before <code>_setSession()</code>, so NativeBridge does not proceed until <code>NamePatterns</code> is determined (10-second timeout, fail-open).</p>
+
+  <h3>Step 2: api/Create cookie capture</h3>
+  <p><code>SEMHttpRequestLauncher.cs</code> (PR #24292) wraps the POST with:</p>
+  <pre><code>response = await WpmCreateAffinity.Track(url, session, capture => DoPost(launchDataArgs, url, capture));</code></pre>
+  <p><code>DoPost</code> creates a fresh <code>CookieContainer</code> when <code>capture != null</code>, sends the request, and on success calls <code>LoadBalancerAffinityCookies.RetainAffinity()</code> to discard non-approved cookies, then <code>capture(retained)</code> to store the container in <code>WpmCreateAffinity</code>'s state map.</p>
+
+  <h3>Step 3: Viewer URL — wait and hand-off</h3>
+  <p><code>SEMURLWindowLauncher.cs:33–46</code> (PR #24292) awaits <code>WpmCreateAffinity.WaitForViewer(url, session)</code> (up to 10 seconds, <code>WpmCreateAffinity.cs:14</code>), then calls <code>BrowserAffinityHandoff.BuildLaunchUrl(url, dvasCookies, BrowserAffinityHandoff.DvasPage, ...)</code> to build a redirect to <code>/webclient/LbAffinityHandoff.html</code>.</p>
+
+  <div class="note warn">
+    <p><strong>Sequencing risk:</strong> <code>WpmCreateAffinity.WaitForViewer()</code> (<code>WpmCreateAffinity.cs:81–84</code>) throws <code>CouldNotLaunchException("Retry...")</code> immediately if the api/Create key is not found in <code>Creates</code>. If SEM sends the URL-launch action before the HTTP-launch action's <code>Track()</code> registration has run, the first viewer open fails. <strong>Can't say based on code</strong> whether SEM guarantees the HTTP action arrives and starts executing before the URL action is dispatched.</p>
+  </div>
+
+  <h3>DVAS hand-off page</h3>
+  <p><code>LbAffinityHandoff.js</code> (PR #5332, lines 11–17) restricts the redirect target to <code>VIEWER_PATH = /^\/webclient(?:\/(?:index\.html)?)?$/i</code>, same origin, HTTPS, no credentials. This is a tighter security constraint than the portal version.</p>
+  <p><code>web.config</code> (PR #5332) grants unauthenticated access to both handoff files.</p>
+</section>
+
+<section id="p2-entrya">
+  <h2><span class="n">7</span> Problem 2 — DVAS Entry A: Web login</h2>
+  <span class="tag pr">PR #5332</span>
+  <div class="note ok"><p><strong>Correct</strong> — with one finding (see <a href="#f2">Finding 2</a>).</p></div>
+
+  <p><code>sem-windowless-manager.handler.ts:68</code> adds <code>credentials: "include"</code> to the <code>fetch</code> call when the URL path matches <code>WPM_CREATE_PATH</code> (<code>/services/wpmservice/api/create</code>).</p>
+  <p>This causes the browser to send its existing session and affinity cookies on the api/Create request. The DVAS ALB sees the affinity cookie and routes to the already-sticky node.</p>
+  <p>The WP webclient browser window that opens at step 8 is a new tab in the <strong>same browser session</strong>, sharing the same cookie jar — it carries the affinity cookie without needing a hand-off page.</p>
+  <div class="note"><p><strong>Can't say based on code</strong> whether the web UI always opens the WP webclient in the same browser instance (same-session <code>window.open()</code>) vs a separate process. If a separate process, the hand-off page from PR #5332 would still cover it via Entry B machinery.</p></div>
+</section>
+
+<section id="p2-logout">
+  <h2><span class="n">8</span> Problem 2 — Logout and state cleanup</h2>
+  <span class="tag pr">PR #24292</span>
+  <div class="note ok"><p><strong>Correct.</strong></p></div>
+  <p><code>SEMWindowManager.cs:159</code> sets <code>BrowserAffinityHandoff.NamePatterns = null</code> on <code>LogoutPerform()</code>.</p>
+  <p>The <code>NamePatterns</code> setter (<code>BrowserAffinityHandoff.cs:27–32</code>) calls <code>WpmCreateAffinity.Clear()</code> when set to <code>null</code>, which signals and removes all pending <code>CreateState</code> entries, preventing stale cookies from being used after logout.</p>
+  <p><code>NativeBridge.Lib/Program.Main.cs</code> (PR #24292) sets <code>NamePatterns = null</code> when <code>Globals.gLocalSem</code>, preventing the affinity machinery from running against a local SEM in development.</p>
+</section>
+
+<!-- ═══════════════════ FINDING 1 ═══════════════════ -->
+<section id="f1">
+  <h2><span class="n">⚠</span> Finding 1 — Portal <code>LbAffinityHandoff.js</code>: redirect target not restricted to known paths</h2>
+  <span class="tag warn">Security / Hardening</span> <span class="tag pr">PR #24282</span>
+
+  <h3>What the code shows</h3>
+  <p><code>LbAffinityHandoff.js:14–19</code> (PR #24282) validates the <code>t=</code> target only by:</p>
+  <pre><code class="ctx">if (t.protocol === 'https:' && t.origin === window.location.origin && !t.username && !t.password &&
+    t.pathname.toLowerCase() !== window.location.pathname.toLowerCase()) {
+  target = t.href;
+}</code></pre>
+  <p>Any HTTPS same-origin path is accepted as a redirect target — not just VueExplorer entry points.</p>
+
+  <h3>Contrast: DVAS version restricts correctly</h3>
+  <p><code>LbAffinityHandoff.js:11–17</code> (PR #5332) adds:</p>
+  <pre><code class="add">+  const VIEWER_PATH = /^\/webclient(?:\/(?:index\.html)?)?$/i;
+   ...
+   return VIEWER_PATH.test(target.pathname) ? target.href : null;</code></pre>
+  <p>The DVAS page redirects only to <code>/webclient</code>, <code>/webclient/</code>, or <code>/webclient/index.html</code>. An attacker who can craft the fragment cannot redirect to arbitrary paths on the portal origin.</p>
+
+  <h3>Fix</h3>
+  <p>Add a <code>PORTAL_PATHS</code> allowlist to <code>web/Archive/Client/ArchiveClient/LbAffinityHandoff.js</code>:</p>
+  <pre><code class="add">+  var PORTAL_PATHS = /^\/(Archive\/|Web\/|NativeBridge\/)/i;</code></pre>
+  <p>Change the target validation to:</p>
+  <pre><code class="del">-      if (t.protocol === 'https:' && t.origin === window.location.origin && !t.username && !t.password &&
+-          t.pathname.toLowerCase() !== window.location.pathname.toLowerCase()) {</code>
+<code class="add">+      if (t.protocol === 'https:' && t.origin === window.location.origin && !t.username && !t.password &&
++          PORTAL_PATHS.test(t.pathname)) {</code></pre>
+
+  <div class="note fix"><p><strong>Status: Fixed</strong> — committed to branch <code>users/mamoor2024/ALGCQ-212029-portal-lb-affinity-handoff</code>.</p></div>
+</section>
+
+<!-- ═══════════════════ FINDING 2 ═══════════════════ -->
+<section id="f2">
+  <h2><span class="n">⚠</span> Finding 2 — DVAS <code>LbAffinityHandoff.js</code>: missing duplicate-write guard</h2>
+  <span class="tag warn">Correctness / Defensive</span> <span class="tag pr">PR #5332</span>
+
+  <h3>What the code shows</h3>
+  <p><code>LbAffinityHandoff.js:30–34</code> (PR #5332):</p>
+  <pre><code class="ctx">params.forEach(function (value, name) {
+  if (name.length > 128 || !AWS_ALB_COOKIE.test(name) || !VALUE.test(value)) {
+    return;
+  }
+  document.cookie = name + "=" + value + "; Path=/; Secure" + ...;</code></pre>
+  <p>No guard against duplicate <code>name</code> entries. If the URL contains <code>AWSALB=x&amp;AWSALB=y</code>, both entries pass validation and the cookie is written twice — the second value wins.</p>
+
+  <h3>Contrast: portal version deduplicates</h3>
+  <p><code>LbAffinityHandoff.js:24–26</code> (PR #24282):</p>
+  <pre><code class="ctx">var written = Object.create(null);
+params.forEach(function (value, name) {
+  if (written[name] || ...) { return; }
+  written[name] = true;</code></pre>
+
+  <h3>Fix</h3>
+  <p>Add a <code>written</code> guard to <code>apps/mp/src/distRootAssets/LbAffinityHandoff.js</code>:</p>
+  <pre><code class="add">+  const written = Object.create(null);
+   params.forEach(function (value, name) {
+<code class="add">+    if (written[name] || name.length > 128 || !AWS_ALB_COOKIE.test(name) || !VALUE.test(value)) {</code>
+<code class="del">-    if (name.length > 128 || !AWS_ALB_COOKIE.test(name) || !VALUE.test(value)) {</code>
+       return;
+     }
+<code class="add">+    written[name] = true;</code>
+     document.cookie = ...;</code></pre>
+
+  <div class="note fix"><p><strong>Status: Fixed</strong> — committed to branch <code>users/mamoor/ALGCQ-212029-dvas-cookie-stickiness</code>.</p></div>
+</section>
+
+<!-- ═══════════════════ VERDICT ═══════════════════ -->
+<section id="verdict">
+  <h2><span class="n">9</span> Verdict</h2>
+  <table>
+    <tr><th>Area</th><th>Result</th><th>Detail</th></tr>
+    <tr><td>Portal WebView2 → Chrome cookie handoff</td><td><span class="tag ok">✅ Correct</span></td><td>Captured from WebView2, encoded, handed off via <code>LbAffinityHandoff.html</code>. 3-second fail-open timeout.</td></tr>
+    <tr><td>SEM SignalR portal node pinning</td><td><span class="tag ok">✅ Correct</span></td><td><code>PortalAffinityCookies</code> applied to both transport-options HTTP request and SignalR upgrade.</td></tr>
+    <tr><td>mp.exe WebView2 / WinINet injection</td><td><span class="tag ok">✅ Correct</span></td><td>Capability handshake via named event; seeds both browser stacks before navigation.</td></tr>
+    <tr><td>DVAS Entry B — NativeBridge launch</td><td><span class="tag ok">✅ Correct</span></td><td><code>WpmCreateAffinity</code> captures cookie from api/Create; <code>BuildLaunchUrl</code> hands off to <code>/webclient/LbAffinityHandoff.html</code>.</td></tr>
+    <tr><td>DVAS Entry A — Web login</td><td><span class="tag ok">✅ Correct</span></td><td><code>credentials: "include"</code> on api/Create keeps browser on sticky DVAS node.</td></tr>
+    <tr><td>Logout / state cleanup</td><td><span class="tag ok">✅ Correct</span></td><td><code>NamePatterns = null</code> clears <code>WpmCreateAffinity</code> state; local-SEM guard prevents spurious affinity in dev.</td></tr>
+    <tr><td>Portal JS — redirect target scope</td><td><span class="tag fix">🔧 Fixed</span></td><td>Added <code>PORTAL_PATHS</code> allowlist to restrict redirects to known portal entry paths.</td></tr>
+    <tr><td>DVAS JS — duplicate cookie write</td><td><span class="tag fix">🔧 Fixed</span></td><td>Added <code>written</code> guard matching the portal version's deduplication pattern.</td></tr>
+  </table>
+</section>
+
+<footer>Generated by Claude Code · ALGCQ-198838 evaluation · branch users/mamoor2024/ALGCQ-212029-dvas-cookie-stickiness</footer>
+</main>
+</body>
+</html>
