@@ -6,117 +6,161 @@
 
 ---
 
-## Overview
+## DVAS Architecture (reference)
 
-Two independent workflows each have a session-stickiness problem caused by multiple
-nodes sitting behind an AWS load balancer. Session state is node-local; any request
-that lands on a different node than the one that handled login finds no session and
-fails.
+Before describing the problem, the key DVAS components and their relationships:
 
-The two workflows are distinct: different entry points, different nodes, different
-viewer applications.
-
----
-
-## Workflow 1 — NativeBridge / mp.exe
-
-### How it works
-
-```
-1. NativeBridge starts → user logs in
-   → AWS ALB → Portal node 1
-   → SEM session is created on node 1
-
-2. VueExplorer page opens in the browser (served from portal)
-
-3. mp.exe (Windows diagnostic viewer) is launched
-
-4. User double-clicks a study in VueExplorer
-   → AWS ALB → Portal node 2  ← different node
-   → Node 2 has no session
-   → Study does not open in mp.exe
-```
-
-### The stickiness problem
-
-After login, all subsequent portal requests — the VueExplorer page, the study-open
-calls that drive mp.exe, the SEM SignalR connection — must reach **Portal node 1**.
-The AWS load balancer has no stickiness signal from these clients, so it routes them
-independently and they regularly land on a different node.
-
-### What is at stake
-
-- Double-clicking a study in VueExplorer does nothing, or mp.exe shows an error.
-- The SEM session disconnects because the SignalR connection lands on a node that
-  does not own the session.
+| Component | Where it lives | Responsibility |
+|---|---|---|
+| **Portal / SEM service** | Portal server (behind portal LB) | Session management, orchestrates launches |
+| **WPM Service** | DVAS server (behind DVAS LB) | Creates and manages WPM Applications |
+| **WPM Application** | DVAS server | One instance per user login session; holds WP References |
+| **WP Reference** | DVAS server | One per open viewer; owns the `vsmid` for that viewer |
+| **VE browser** | Client workstation | VueExplorer — the study worklist UI |
+| **WP webclient browser** | Client workstation | The DVAS web viewer opened per study |
+| **svmp process** | Client workstation | The local viewer process; addressed via `svmpguid` from mvsgateway |
 
 ---
 
-## Workflow 2 — DVAS / svmp.exe
+## Normal Launch Flow (DVAS architecture)
 
-DVAS (Digital Viewer Application Service) runs on its own set of nodes behind its own
-AWS load balancer, separate from the portal nodes. The viewer is **svmp.exe** (not
-mp.exe). There are two ways DVAS can be reached.
+```
+Step 1   VE browser → Portal LB → Portal node 1
+         VE connects to SEM.
+         ► Portal LB establishes stickiness to Portal node 1 for this workstation.
+
+Step 1b  SEM checks Start App = VE, Product = DVAS.
+         SEM asks Window Manager to launch a new WPM Application.
+         SEM launch request includes SEM_DOMAIN = Portal node 1
+         (the specific portal node chosen in step 1).
+
+Step 2   Window Manager → DVAS LB → DVAS node A
+         Window Manager asks WPM Service to create a new WPM Application,
+         passing SSOT (login token) and SEM_DOMAIN.
+         ► DVAS LB issues an affinity cookie binding this workstation to DVAS node A.
+
+Step 2.1 WPM Application is created on DVAS node A by WPM Factory.
+
+Step 3.1 WPM Application connects to SEM on Portal node 1
+         (using SEM_DOMAIN received in step 2).
+Step 3.2 SEM approves; sends Join Perform to WPM Application.
+
+Step 4   WPM Application creates a WP Reference on DVAS node A.
+         WP Reference is assigned a new vsmid.
+
+Step 5   WP Reference requests launch of a WP (viewer) with the vsmid and SSO token.
+
+Step 6   WPM Application sends Launch WP webclient request (via SEM client on DVAS).
+
+Step 7   SEM sends Launch command to Window UI Manager on the client workstation.
+
+Step 8   Window UI Manager opens a new browser with the DVAS viewer URL,
+         passing ssot, vsmid, and other parameters.
+
+Step 8.1 WP webclient connects to mvsgateway → gets svmpguid → connects to svmp process.
+
+Step 9   WP webclient → DVAS LB → DVAS node A  (supposed to be sticky since step 2)
+         WP webclient connects to WP Reference on DVAS node A
+         and verifies the vsmid matches the one created in step 4.
+```
+
+The document states step 9 is **"supposed to be sticky since step 2"**. This is the
+critical gap: the affinity established in step 2 must still be in effect when the WP
+webclient makes its connection in step 9. If the DVAS LB routes step 9 to a different
+node, the WP Reference is not found and the viewer fails.
+
+---
+
+## Problem 1 — NativeBridge Workflow (mp.exe viewer)
+
+### Workflow
+
+```
+1. NativeBridge → user logs in
+   → Portal LB → Portal node 1
+   → SEM session created on Portal node 1
+
+2. VueExplorer page opens in the browser.
+
+3. mp.exe (Windows diagnostic viewer) is launched.
+
+4. User double-clicks a study in VueExplorer.
+   → Portal LB → Portal node 2   ← different node
+   → Portal node 2 has no session
+   → Study does not open in mp.exe.
+```
+
+### The gap
+
+The Portal LB is intended to establish stickiness at step 1 when VE connects to SEM.
+On **F5** deployments this is solved by ALGCQ-205581 (URL session-ID parameter + iRule).
+On **AWS ALB** deployments the equivalent mechanism is missing: subsequent requests from
+VueExplorer and mp.exe carry no affinity signal, so the ALB routes them freely.
+
+### What fails
+
+- Double-clicking a study in VueExplorer does nothing (request lands on wrong node).
+- mp.exe SEM connection may also drift to a different portal node, breaking the session.
+
+---
+
+## Problem 2 — DVAS Workflow (svmp.exe / WP webclient viewer)
+
+There are two ways to enter the DVAS workflow. After entry the problem is identical.
 
 ### Entry point A — Web (direct)
 
-```
-1. User logs in via the web browser
-   → AWS ALB → DVAS node 1
-   → Session is created on node 1
+The user opens the DVAS URL in the browser directly.  
+Login → DVAS LB → DVAS node A. The full launch flow above proceeds from step 1.
 
-2. VueExplorer web UI opens
+### Entry point B — Launched by NativeBridge (`Product=DVAS`)
 
-3. svmp.exe opens
+`NativeBridge.ini` contains `Product=DVAS`.  
+NativeBridge starts and launches DVAS directly.  
+After the DVAS launch step the workflow is identical to Entry point A.
 
-4. User double-clicks a study in VueExplorer
-   → AWS ALB → DVAS node 2  ← different node
-   → Node 2 has no session
-   → Study does not open in svmp.exe
-```
-
-### Entry point B — Launched from NativeBridge
-
-NativeBridge.ini can be configured with `Product=DVAS`. In this mode NativeBridge
-launches DVAS directly instead of connecting to the portal.
+### The gap (both entry points)
 
 ```
-1. NativeBridge reads Product=DVAS from NativeBridge.ini
-   → Launches DVAS
+Step 2   Window Manager → DVAS LB → DVAS node A
+         WPM Application and WP Reference created on DVAS node A.
+         DVAS LB affinity cookie issued — binds to DVAS node A.
 
-2. User logs in through the DVAS login flow
-   → AWS ALB → DVAS node 1
-   → Session is created on node 1
-
-3. VueExplorer web UI and svmp.exe open (same as Entry point A)
-
-4. User double-clicks a study in VueExplorer
-   → AWS ALB → DVAS node 2  ← different node
-   → Study does not open in svmp.exe
+Step 9   WP webclient → DVAS LB → DVAS node B   ← different node
+         WP Reference for this vsmid lives on DVAS node A, not node B.
+         → "Session not found" / blank viewer / launch failure.
 ```
 
-After the launch step, **Entry point B follows the same workflow as Entry point A**.
-The stickiness problem is identical once DVAS is running; the only difference is how
-DVAS was started.
+The affinity cookie from step 2 is not carried by the WP webclient browser in step 9.
+Chrome opens as a new process with an empty cookie jar and no knowledge of the
+affinity signal established by the Window Manager's HTTP call.
 
-### The stickiness problem
+ALGCQ-212029 addressed a specific sub-case of this: when **NativeBridge itself** makes
+the `api/Create` call it captures the affinity cookie and hands it to Chrome via a
+URL-fragment hand-off page. This covers Entry point B when NativeBridge is the
+Window Manager.
 
-All requests after DVAS login — the VueExplorer web UI calls, the study-open requests
-that drive svmp.exe — must reach **DVAS node 1**. Without a stickiness signal, the
-load balancer routes them independently.
+What remains uncovered:
+- Entry point A (web login): the browser that makes the step-2 call and the browser
+  that makes the step-9 call may be different browser processes/sessions with no
+  shared cookie jar.
+- Any path where the Window Manager making the step-2 call is not NativeBridge (e.g.
+  the portal VE session manager).
 
 ---
 
-## Summary of the Two Problems
+## Summary
 
-| | Workflow 1 (NativeBridge) | Workflow 2 (DVAS) |
+| | Problem 1 (NativeBridge / mp.exe) | Problem 2 (DVAS / svmp.exe) |
 |---|---|---|
-| **Entry point** | NativeBridge.exe | Web browser — or NativeBridge with `Product=DVAS` |
+| **Entry** | NativeBridge.exe | Web browser — or NativeBridge with `Product=DVAS` |
 | **Nodes** | Portal nodes | DVAS nodes |
-| **Viewer** | mp.exe | svmp.exe |
-| **Browser UI** | VueExplorer (served from portal) | VueExplorer web UI (served from DVAS) |
-| **What fails** | Study open from VueExplorer doesn't reach mp.exe | Study open from VueExplorer doesn't reach svmp.exe |
-| **Root cause** | Requests after login hit a different portal node | Requests after login hit a different DVAS node |
+| **Viewer** | mp.exe | svmp.exe (via WP webclient + mvsgateway + svmpguid) |
+| **Affinity signal** | Portal LB cookie (AWS ALB) | DVAS LB cookie (issued at step 2 / `api/Create`) |
+| **Who must carry it** | VueExplorer browser + mp.exe SEM client | WP webclient browser (step 9) |
+| **What breaks** | Study open from VueExplorer does not reach mp.exe | WP webclient cannot find WP Reference (wrong node) |
+| **F5 fix exists?** | Yes — ALGCQ-205581 | No |
+| **AWS ALB fix exists?** | No | Partial — ALGCQ-212029 (NativeBridge path only) |
 
 ---
 
@@ -124,54 +168,56 @@ load balancer routes them independently.
 
 | Ticket | What it solved | What it does NOT cover |
 |---|---|---|
-| ALGCQ-205581 | F5 BIG-IP portal stickiness via URL session-ID + iRule | AWS ALB path; DVAS nodes |
-| ALGCQ-212029 | AWS ALB: captures affinity cookie from DVAS `api/Create` and hands it to the Chrome window NativeBridge opens | Portal node stickiness; DVAS worklist/web study opens |
+| ALGCQ-205581 | F5 portal stickiness via URL session-ID + iRule | AWS ALB path; DVAS nodes |
+| ALGCQ-212029 | NativeBridge captures DVAS affinity cookie from `api/Create` and hands it to Chrome | Portal node stickiness (AWS ALB); DVAS web-login path (Entry point A) |
 
 ---
 
 ## Goal
 
-Ensure that after login — whether to a portal node or a DVAS node, and regardless of
-whether DVAS was opened from the web or launched by NativeBridge — **all subsequent
-requests in that session are pinned to the same node**.
+For **Problem 1**: ensure VueExplorer requests and mp.exe SEM connections are pinned to
+the same portal node as the NativeBridge login, on AWS ALB deployments.
 
-### Success criteria (to be refined)
+For **Problem 2**: ensure the WP webclient browser in step 9 carries the same DVAS
+affinity cookie that was issued in step 2, regardless of whether DVAS was entered via
+web or via NativeBridge, so it reaches DVAS node A where the WP Reference lives.
 
-**Workflow 1 — NativeBridge / mp.exe**
-- [ ] VueExplorer study-open requests reach the same portal node as the NativeBridge login.
-- [ ] The SEM SignalR connection (used by mp.exe) reaches the same portal node.
-- [ ] Works with AWS ALB affinity cookies.
+### Success criteria
 
-**Workflow 2 — DVAS / svmp.exe**
-- [ ] VueExplorer study-open requests reach the same DVAS node as the DVAS login, regardless of whether DVAS was opened from the web or launched by NativeBridge.
-- [ ] svmp.exe session calls reach the correct DVAS node.
-- [ ] Works with AWS ALB affinity cookies on the DVAS load balancer.
+**Problem 1 — NativeBridge / Portal**
+- [ ] VueExplorer study-open requests reach the same portal node as the NativeBridge login (AWS ALB).
+- [ ] mp.exe SEM SignalR connection reaches the same portal node.
 
-**Both workflows**
+**Problem 2 — DVAS / WP webclient**
+- [ ] WP webclient (step 9) carries the DVAS affinity cookie issued at step 2 — both for web entry (Entry A) and NativeBridge entry (Entry B).
+- [ ] WP Reference lookup (vsmid verification) succeeds consistently in multi-node deployments.
+- [ ] No regression to ALGCQ-212029 (NativeBridge → Chrome hand-off).
+
+**Both**
 - [ ] Stickiness disables cleanly when turned off in SEM server configuration.
-- [ ] No regression to ALGCQ-212029 (NativeBridge → Chrome affinity handoff).
+- [ ] Works consistently alongside the existing F5 and AWS ALB mechanisms.
 
 ---
 
-## Open Questions
+## Open Questions (updated from architecture doc)
 
-1. **Workflow 1:** How does VueExplorer construct the study-open URL? Can the portal
-   affinity cookie (captured at NativeBridge login) be injected into or carried by
-   that request?
+1. **Problem 1:** The portal LB is intended to go sticky at step 1 (VE→SEM). On AWS
+   ALB, what prevents subsequent VueExplorer requests from carrying the affinity
+   cookie that the ALB would have issued at step 1?
 
-2. **Workflow 1:** Does the mp.exe SEM SignalR connection go through the portal load
-   balancer? If yes, it needs the same stickiness treatment.
+2. **Problem 2 / Entry A:** In the web-login path, is the step-2 `api/Create` call
+   made by the browser (which already holds an ALB cookie) or by a server-side
+   component? If server-side, the browser has no cookie and Entry A is not covered
+   by any existing mechanism.
 
-3. **Workflow 2:** When DVAS is opened from the web, who issues the first request that
-   determines the DVAS node — the browser, or a server-side redirect? This determines
-   where the affinity cookie first appears and who must carry it forward.
+3. **Problem 2:** The `vsmid` is passed in the step-8 URL. Can the DVAS affinity
+   cookie also be embedded in that URL (similar to the ALGCQ-212029 fragment
+   hand-off) so the WP webclient browser picks it up without a prior cookie?
 
-4. **Workflow 2 / Entry point B:** When NativeBridge launches DVAS (`Product=DVAS`),
-   does it make an `api/Create` call (same as ALGCQ-212029) or a different call? The
-   answer determines whether the ALGCQ-212029 capture mechanism applies here.
-
-5. **Both:** Is the ALB affinity cookie available to both the browser (VueExplorer)
-   and the native client (mp.exe / svmp.exe), or only to one of them?
+4. **Both:** `SEM_DOMAIN` pins the WPM Application → SEM connection to a specific
+   portal node. Is there an equivalent parameter that pins the WP webclient → DVAS
+   connection to a specific DVAS node? If so, it could replace the affinity-cookie
+   approach for Problem 2.
 
 ---
 
@@ -179,10 +225,11 @@ requests in that session are pinned to the same node**.
 
 | File | Purpose |
 |---|---|
-| `ALGCQ-212029_DVAS_Launch_Affinity_Handoff_Design.html` | Design for NativeBridge → Chrome affinity handoff |
+| `dvas_architecture.docx` | DVAS component architecture and launch-flow description |
+| `ALGCQ-212029_DVAS_Launch_Affinity_Handoff_Design.html` | Design for NativeBridge → Chrome affinity hand-off |
 | `ALGCQ-212029_NativeBridge_AWS_ALB_Affinity_Cookies_Design.html` | ALB cookie capture and storage design |
 | `F5_LB_Session_Stickiness_Design.html` | F5 URL-parameter stickiness (ALGCQ-205581) |
 | `BrowserAffinityHandoff.cs` | Holds captured affinity cookies; Chrome hand-off logic |
-| `SEMHttpRequestLauncher.cs` | Captures affinity cookies from DVAS create response |
+| `SEMHttpRequestLauncher.cs` | Captures affinity cookies from DVAS `api/Create` response |
 | `LoadBalancerAffinityCookies.cs` | Name allow-list, cookie selection, `AddTo` |
-| `NativeBridge.ini` | Config file — `Product=DVAS` triggers NativeBridge DVAS launch mode |
+| `NativeBridge.ini` | `Product=DVAS` triggers NativeBridge DVAS-launch mode |
