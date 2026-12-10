@@ -90,16 +90,25 @@ node, the WP Reference is not found and the viewer fails.
    → Study does not open in mp.exe.
 ```
 
-### The gap
+### Root cause
 
-The Portal LB is intended to establish stickiness at step 1 when VE connects to SEM.
-On **F5** deployments this is solved by ALGCQ-205581 (URL session-ID parameter + iRule).
-On **AWS ALB** deployments the equivalent mechanism is missing: subsequent requests from
-VueExplorer and mp.exe carry no affinity signal, so the ALB routes them freely.
+**NativeBridge login and VueExplorer are different browsers with separate cookie jars.**
+
+- NativeBridge login happens inside an embedded **WebView2** browser.
+- VueExplorer opens in a separate **Chrome** browser process.
+
+The Portal ALB issues an affinity cookie to the WebView2 session during login. Chrome
+has no access to that cookie — it opens with an empty jar and the ALB routes its
+requests independently. This is structurally identical to the DVAS root cause solved
+by ALGCQ-212029 (NativeBridge `HttpClient` vs Chrome).
+
+On **F5** deployments this is solved by ALGCQ-205581 (URL session-ID injected into
+every portal URL + iRule). On **AWS ALB** deployments the equivalent mechanism is
+missing.
 
 ### What fails
 
-- Double-clicking a study in VueExplorer does nothing (request lands on wrong node).
+- Double-clicking a study in VueExplorer does nothing (Chrome request lands on wrong portal node).
 - mp.exe SEM connection may also drift to a different portal node, breaking the session.
 
 ---
@@ -111,7 +120,14 @@ There are two ways to enter the DVAS workflow. After entry the problem is identi
 ### Entry point A — Web (direct)
 
 The user opens the DVAS URL in the browser directly.  
-Login → DVAS LB → DVAS node A. The full launch flow above proceeds from step 1.
+Login → DVAS LB → DVAS node A. The browser holds the DVAS ALB affinity cookie from
+login. The step-2 `api/Create` call is made **by that same browser**, so it carries
+the affinity cookie — the DVAS ALB correctly routes it to DVAS node A, and the WPM
+Application and WP Reference are created there.
+
+The gap is at **step 8**: the WP webclient viewer opens in a **new browser window**.
+That new window has no affinity cookie and the DVAS ALB routes its step-9 request
+independently, potentially landing on a different node.
 
 ### Entry point B — Launched by NativeBridge (`Product=DVAS`)
 
@@ -121,31 +137,27 @@ After the DVAS launch step the workflow is identical to Entry point A.
 
 ### The gap (both entry points)
 
+In both entry points the DVAS affinity cookie is correctly issued and present during
+the step-2 `api/Create` call. The gap is always the same: **step 8 opens a new browser
+window** that does not inherit the affinity cookie from the step-2 call.
+
 ```
-Step 2   Window Manager → DVAS LB → DVAS node A
-         WPM Application and WP Reference created on DVAS node A.
-         DVAS LB affinity cookie issued — binds to DVAS node A.
+Entry A — Web
+  Step 2   Browser (logged-in, has cookie) → DVAS LB → DVAS node A   ✓
+  Step 8   NEW browser window opened for WP webclient (no cookie)
+  Step 9   New window → DVAS LB → DVAS node B   ✗  WP Reference not found
 
-Step 9   WP webclient → DVAS LB → DVAS node B   ← different node
-         WP Reference for this vsmid lives on DVAS node A, not node B.
-         → "Session not found" / blank viewer / launch failure.
+Entry B — NativeBridge (Product=DVAS)
+  Step 2   NativeBridge HttpClient → DVAS LB → DVAS node A            ✓ (ALGCQ-212029)
+  Step 8   Chrome opened by NativeBridge (no cookie — different process)
+  Step 9   Chrome → DVAS LB → DVAS node B   ✗  (without ALGCQ-212029 hand-off)
 ```
 
-The affinity cookie from step 2 is not carried by the WP webclient browser in step 9.
-Chrome opens as a new process with an empty cookie jar and no knowledge of the
-affinity signal established by the Window Manager's HTTP call.
+ALGCQ-212029 addressed Entry B: NativeBridge captures the affinity cookie from its
+`HttpClient` and hands it to Chrome via a URL-fragment hand-off page before step 8.
 
-ALGCQ-212029 addressed a specific sub-case of this: when **NativeBridge itself** makes
-the `api/Create` call it captures the affinity cookie and hands it to Chrome via a
-URL-fragment hand-off page. This covers Entry point B when NativeBridge is the
-Window Manager.
-
-What remains uncovered:
-- Entry point A (web login): the browser that makes the step-2 call and the browser
-  that makes the step-9 call may be different browser processes/sessions with no
-  shared cookie jar.
-- Any path where the Window Manager making the step-2 call is not NativeBridge (e.g.
-  the portal VE session manager).
+**Entry A remains uncovered**: the browser makes step-2 itself (with cookie), but the
+new WP webclient window that opens at step 8 has no mechanism to receive that cookie.
 
 ---
 
@@ -153,14 +165,15 @@ What remains uncovered:
 
 | | Problem 1 (NativeBridge / mp.exe) | Problem 2 (DVAS / svmp.exe) |
 |---|---|---|
-| **Entry** | NativeBridge.exe | Web browser — or NativeBridge with `Product=DVAS` |
+| **Entry** | NativeBridge.exe | Web browser (Entry A) — or NativeBridge `Product=DVAS` (Entry B) |
 | **Nodes** | Portal nodes | DVAS nodes |
 | **Viewer** | mp.exe | svmp.exe (via WP webclient + mvsgateway + svmpguid) |
-| **Affinity signal** | Portal LB cookie (AWS ALB) | DVAS LB cookie (issued at step 2 / `api/Create`) |
-| **Who must carry it** | VueExplorer browser + mp.exe SEM client | WP webclient browser (step 9) |
-| **What breaks** | Study open from VueExplorer does not reach mp.exe | WP webclient cannot find WP Reference (wrong node) |
+| **Cookie holder at login** | WebView2 (NativeBridge embedded browser) | Logged-in browser (Entry A) / NativeBridge HttpClient (Entry B) |
+| **Who needs the cookie** | Chrome (VueExplorer) — separate process, empty jar | WP webclient — new browser window, empty jar |
+| **Root cause** | WebView2 and Chrome are different browsers; cookie not shared | New browser window opened at step 8 has no cookie from step-2 call |
+| **What breaks** | Study open from VueExplorer does not reach mp.exe | WP webclient cannot find WP Reference (wrong DVAS node) |
 | **F5 fix exists?** | Yes — ALGCQ-205581 | No |
-| **AWS ALB fix exists?** | No | Partial — ALGCQ-212029 (NativeBridge path only) |
+| **AWS ALB fix exists?** | No | Entry B partial — ALGCQ-212029; Entry A uncovered |
 
 ---
 
@@ -199,25 +212,51 @@ web or via NativeBridge, so it reaches DVAS node A where the WP Reference lives.
 
 ---
 
-## Open Questions (updated from architecture doc)
+## Confirmed Solution Direction
 
-1. **Problem 1:** The portal LB is intended to go sticky at step 1 (VE→SEM). On AWS
-   ALB, what prevents subsequent VueExplorer requests from carrying the affinity
-   cookie that the ALB would have issued at step 1?
+Both problems share the same structural fix: **embed the affinity cookie in the URL
+used to open the new browser**, so the new browser can write the cookie before its
+first request to the LB. This is the same technique as ALGCQ-212029.
 
-2. **Problem 2 / Entry A:** In the web-login path, is the step-2 `api/Create` call
-   made by the browser (which already holds an ALB cookie) or by a server-side
-   component? If server-side, the browser has no cookie and Entry A is not covered
-   by any existing mechanism.
+### Problem 1 — Portal affinity hand-off to Chrome (VueExplorer)
 
-3. **Problem 2:** The `vsmid` is passed in the step-8 URL. Can the DVAS affinity
-   cookie also be embedded in that URL (similar to the ALGCQ-212029 fragment
-   hand-off) so the WP webclient browser picks it up without a prior cookie?
+The Portal ALB affinity cookie is held by NativeBridge's **WebView2** session.
+Before VueExplorer opens in Chrome, NativeBridge must:
 
-4. **Both:** `SEM_DOMAIN` pins the WPM Application → SEM connection to a specific
-   portal node. Is there an equivalent parameter that pins the WP webclient → DVAS
-   connection to a specific DVAS node? If so, it could replace the affinity-cookie
-   approach for Problem 2.
+1. Extract the portal affinity cookie from the WebView2 cookie store.
+2. Build a hand-off URL (same `LbAffinityHandoff.html` mechanism as ALGCQ-212029)
+   targeting the VueExplorer entry point.
+3. Open Chrome on that hand-off URL — Chrome writes the cookie, then redirects to
+   the real VueExplorer URL.
+
+Chrome now carries the portal affinity cookie on all subsequent requests, pinning it
+to Portal node 1.
+
+### Problem 2 / Entry A — DVAS affinity hand-off for web-login path
+
+The DVAS ALB affinity cookie is held by the **logged-in browser session** that made
+the step-2 `api/Create` call. The server (DVAS/portal) must:
+
+1. Read the affinity cookie from the step-2 request (it is present in that call).
+2. Include it in the step-8 URL passed to the Window UI Manager (alongside `vsmid`
+   and `ssot`), using the URL-fragment hand-off pattern.
+3. The WP webclient browser writes the cookie before connecting to DVAS at step 9.
+
+This extends the ALGCQ-212029 pattern from NativeBridge-driven launches (Entry B) to
+web-driven launches (Entry A).
+
+---
+
+## Open Questions
+
+1. **Both:** `SEM_DOMAIN` pins the WPM Application → SEM connection to a specific
+   portal node. Is there an equivalent parameter that could pin the WP webclient →
+   DVAS connection to a specific DVAS node by node identity rather than by affinity
+   cookie? If so, it would be an alternative to the cookie hand-off for Problem 2.
+
+2. **Problem 1:** When NativeBridge opens Chrome for VueExplorer, does it use
+   `SEMBrowserLauncher` (the same code path as ALGCQ-212029)? If yes, the hand-off
+   infrastructure is already in place and only the portal cookie capture is new work.
 
 ---
 
