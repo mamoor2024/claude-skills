@@ -2,131 +2,164 @@
 
 **Jira:** ALGCQ-198838 — Out-of-scope item  
 **Status:** Not addressed  
-**Context ticket:** ALGCQ-212029 (NativeBridge ALB affinity cookie handoff — in scope, delivered)
+**Context ticket:** ALGCQ-212029 (NativeBridge ALB affinity cookie handoff for DVAS launch — in scope, delivered)
 
 ---
 
-## Background
+## The Problem in Plain Terms
 
-VuePACS deployments run behind load balancers (AWS ALB or F5 BIG-IP). Session state is
-node-local, so every request belonging to a session must reach the same backend node —
-this is *stickiness*.
+There are multiple portal nodes and multiple DVAS nodes, all behind an AWS load
+balancer. A session created on one node is not visible to any other node — session
+state is local.
 
-Two stickiness mechanisms have been delivered for the portal + DVAS stack:
-
-| Mechanism | Ticket | Traffic covered |
-|---|---|---|
-| F5 URL-parameter persistence (session ID in every query string + iRule) | ALGCQ-205581 | Portal browser connections |
-| AWS ALB affinity cookie capture → Chrome hand-off | ALGCQ-212029 | NativeBridge `api/Create` call → DVAS web-viewer launch in Chrome |
-
-Both mechanisms are driven by **NativeBridge** or the **portal browser**. They work
-because NativeBridge controls both the HTTP request that receives the affinity cookie
-and the browser that must reuse it.
+Two independent variants of this problem exist:
 
 ---
 
-## The Gap
+### Variant 1 — Portal stickiness (VueExplorer → mp.exe study open)
 
-The **Diagnostic Application (DA / mp.exe)** makes its own direct HTTP and DICOM
-requests to DVAS nodes independently of NativeBridge:
+```
+1. NativeBridge logs in         → AWS ALB routes to  Portal node 1
+                                   SEM session lives on node 1
 
-- Image retrieval (WADO-RS, WADO-URI, DICOMweb)
-- Viewing-session keep-alive and state calls
-- Any subsequent REST calls mp.exe makes directly to the DVAS service endpoint
+2. VueExplorer opens a study   → AWS ALB routes to  Portal node 2
+                                   Node 2 has no session for this user
+                                   → mp.exe fails to open the study
+```
 
-These requests originate from **mp.exe**, not from Chrome and not from NativeBridge's
-`SEMHttpRequestLauncher`. As a result:
+The user successfully logged in through NativeBridge, but when VueExplorer later
+triggers a study open the request lands on a different portal node. That node does not
+hold the authenticated session, so the request is rejected and the study never opens
+in mp.exe.
 
-1. **No affinity cookie is seeded.** The ALB sees a new connection with no
-   `AWSALB*` cookie and routes it independently.
-2. **No URL parameter is injected.** The F5 session-ID mechanism is a portal concern;
-   mp.exe constructs its own URLs from the DVAS connection details it received.
-3. **mp.exe may land on a different node** than the one that accepted the
-   `api/Create` call and holds the viewing-session state, causing session loss or
-   viewer failures.
+**Root cause:** subsequent requests from VueExplorer (and from the SEM SignalR
+connection mp.exe uses) are not pinned to the portal node that handled login.
 
-The ALGCQ-212029 handoff only bridges the gap between the `api/Create` response and
-the first browser request. Once mp.exe starts making its own calls, it is outside
-that handoff path entirely.
+---
+
+### Variant 2 — DVAS stickiness (worklist study open + NativeBridge DVAS launch)
+
+```
+1. Login / session creation     → AWS ALB routes to  DVAS node 1
+                                   Viewing session lives on node 1
+
+2a. Worklist opens a study      → AWS ALB routes to  DVAS node 2
+                                    Node 2 has no viewing session
+                                    → study fails to open
+
+2b. NativeBridge launches DVAS  → AWS ALB routes to  DVAS node 2  (same gap)
+                                    → launch fails or opens blank viewer
+```
+
+Both the worklist-driven study open and the NativeBridge-initiated DVAS launch can
+hit a different DVAS node than the one that owns the viewing session.
+
+---
+
+## What Has Been Addressed
+
+| Ticket | What it solved |
+|---|---|
+| ALGCQ-205581 | F5 BIG-IP portal stickiness via URL session-ID parameter + iRule |
+| ALGCQ-212029 | AWS ALB: captures the affinity cookie from the DVAS `api/Create` call and hands it to the Chrome window NativeBridge opens |
+
+ALGCQ-212029 closes a **narrow** gap: the Chrome window that NativeBridge launches
+for the DVAS web-viewer gets the right affinity cookie. It does not cover:
+
+- Portal node stickiness for VueExplorer / SEM / mp.exe connections (AWS ALB path)
+- DVAS node stickiness for worklist-triggered study opens
+- DVAS node stickiness when NativeBridge itself launches DVAS and the session was
+  created by a different entry point (e.g. the worklist)
 
 ---
 
 ## Problem Statement
 
-> **DA (mp.exe) makes direct HTTP/DICOM calls to DVAS nodes without any load-balancer
-> stickiness mechanism, so those calls can land on a different node than the one
-> holding the active viewing session, causing failures under multi-node deployments.**
+> **Sessions are not pinned to the portal or DVAS node where they were created.
+> Subsequent requests — VueExplorer study opens, SEM connections from mp.exe, and
+> worklist-driven DVAS launches — are routed independently by the AWS load balancer
+> and regularly land on a different node, causing study-open failures and session
+> loss in multi-node deployments.**
 
-### Specific failure scenario
+---
 
-```
-1. NativeBridge → ALB → DVAS node A   POST api/Create    (AWSALB cookie → node A)
-2. Chrome       → ALB → DVAS node A   GET  web-viewer    (cookie handed off → node A ✓)
-3. mp.exe       → ALB → DVAS node B   GET  WADO image    (no cookie → random node ✗)
-                                        ↑ node B has no session for this vsm_id
-                                          → 404 / session-not-found / blank viewer
-```
+## Failure Scenarios
 
-### Why the existing mechanisms do not cover it
+### S1 — VueExplorer study open fails
 
-| Root cause | Why ALGCQ-212029 does not help |
-|---|---|
-| mp.exe has no access to `BrowserAffinityHandoff` | That class is in `Algotec.SessionManagerClient`, a .NET assembly loaded only by NativeBridge, not by mp.exe |
-| mp.exe constructs URLs itself | The `BuildLaunchUrl` rewrite only applies to the URL that NativeBridge hands to `SEMBrowserLauncher`; mp.exe does not go through that path |
-| mp.exe's `HttpClient` is not pre-seeded | `SEMHttpRequestLauncher.getClient()` seeds the portal affinity cookies; mp.exe has its own HTTP stack with no such seeding |
+| Step | Actor | Node |
+|---|---|---|
+| Login | NativeBridge | Portal node 1 |
+| Study open request | VueExplorer | Portal node 2 ← no session |
+| **Result** | mp.exe cannot open study | — |
+
+### S2 — Worklist study open fails on DVAS
+
+| Step | Actor | Node |
+|---|---|---|
+| Session creation | Login flow | DVAS node 1 |
+| Open from worklist | Worklist client | DVAS node 2 ← no session |
+| **Result** | Study fails to open | — |
+
+### S3 — NativeBridge DVAS launch fails
+
+| Step | Actor | Node |
+|---|---|---|
+| Session creation | Any path | DVAS node 1 |
+| NativeBridge launches DVAS | NativeBridge | DVAS node 2 ← no session |
+| **Result** | Blank viewer or launch error | — |
 
 ---
 
 ## Goal
 
-Ensure that DA (mp.exe) HTTP/DICOM requests to DVAS nodes are consistently routed to
-the **same node** that accepted the `api/Create` call, without breaking the existing
-mechanisms for portal and Chrome traffic, and without introducing a dependency on a
-specific load-balancer type (ALB or F5).
+Ensure that all traffic belonging to a session — VueExplorer requests, SEM/SignalR
+connections, mp.exe study opens, NativeBridge DVAS launches, and worklist-triggered
+opens — is consistently routed to the **same portal and DVAS node** where the session
+was created.
 
 ### Success criteria (to be refined)
 
-- [ ] mp.exe requests to a DVAS host carry the same ALB affinity cookie that was
-  captured during the `api/Create` call.
-- [ ] The stickiness works for both AWS ALB (`AWSALB` / `AWSALBAPP` cookies) and
-  F5 (session-ID URL parameter, if applicable to DVAS).
-- [ ] The mechanism does not break when stickiness is disabled in the SEM server
-  configuration (`NamePatterns == null`).
-- [ ] No credential or session token is leaked via the cookie channel.
-- [ ] Existing NativeBridge → Chrome handoff (ALGCQ-212029) is unaffected.
+- [ ] VueExplorer study opens reach the same portal node as the NativeBridge login.
+- [ ] mp.exe SEM connection reaches the same portal node as the NativeBridge login.
+- [ ] Worklist-driven DVAS study opens reach the DVAS node that owns the session.
+- [ ] NativeBridge-launched DVAS reaches the DVAS node that owns the session.
+- [ ] The solution works with AWS ALB (affinity cookie) and F5 (URL parameter).
+- [ ] Stickiness disables cleanly when turned off in SEM server configuration.
+- [ ] No regression to ALGCQ-212029 (NativeBridge → Chrome affinity handoff).
 
 ---
 
 ## Open Questions
 
-1. **How does mp.exe currently receive the DVAS endpoint?**  
-   Does it get the URL from `IMP_Base.Init(...)` via COM, from a SEM action, or from
-   a config file? The answer determines where the affinity cookie can be injected.
+1. **How does VueExplorer construct the study-open URL?**  
+   Does it include the portal host? Can a session-ID parameter be injected there the
+   same way ALGCQ-205581 injects it into portal URLs?
 
-2. **Does mp.exe use a shared `HttpClient` or a fresh one per request?**  
-   A shared client with a `CookieContainer` would allow seeding the affinity cookie
-   once at session start.
+2. **Does mp.exe's SEM SignalR connection go through the portal load balancer?**  
+   If yes, it needs the same stickiness treatment as portal browser connections.
 
-3. **Can `BrowserAffinityHandoff` be made accessible to mp.exe?**  
-   Or does mp.exe need its own independent mechanism to request and store the cookie?
+3. **Who creates the DVAS session in the worklist path?**  
+   Is it the portal, the worklist client directly, or another service? The answer
+   determines where the affinity cookie is first issued and who must carry it forward.
 
-4. **Is DVAS traffic on F5 deployments also affected, or only AWS ALB?**  
-   The F5 URL-parameter mechanism is portal-side; it is unclear whether DVAS nodes
-   behind F5 also use a cookie or iRule for stickiness.
+4. **Is the DVAS session ID exposed in the URL or only in a cookie?**  
+   If it is in the URL (`vsm_id`), a URL-rewrite approach (similar to F5 iRule) may
+   be applicable without cookie infrastructure.
 
-5. **What is the session lifetime on DVAS?**  
-   If the viewing session times out before mp.exe makes image requests, stickiness
-   is irrelevant; clarifying the timeout bounds the urgency.
+5. **Can the affinity cookie captured by NativeBridge (ALGCQ-212029) be shared with
+   the worklist client or VueExplorer?**  
+   Or does each client need to capture and carry its own cookie independently?
 
 ---
 
-## Related artefacts
+## Related Artefacts
 
 | File | Purpose |
 |---|---|
-| `ALGCQ-212029_DVAS_Launch_Affinity_Handoff_Design.html` | Full design for the in-scope NativeBridge → Chrome handoff |
-| `ALGCQ-212029_NativeBridge_AWS_ALB_Affinity_Cookies_Design.html` | ALB cookie capture design |
+| `ALGCQ-212029_DVAS_Launch_Affinity_Handoff_Design.html` | Design for the in-scope NativeBridge → Chrome handoff |
+| `ALGCQ-212029_NativeBridge_AWS_ALB_Affinity_Cookies_Design.html` | ALB cookie capture and storage |
 | `F5_LB_Session_Stickiness_Design.html` | F5 URL-parameter stickiness (ALGCQ-205581) |
-| `BrowserAffinityHandoff.cs` | Static state class that holds captured cookies |
-| `SEMHttpRequestLauncher.cs` | Captures affinity cookies from the DVAS create response |
+| `BrowserAffinityHandoff.cs` | Holds captured affinity cookies; Chrome hand-off logic |
+| `SEMHttpRequestLauncher.cs` | Captures affinity cookies from DVAS create response |
 | `LoadBalancerAffinityCookies.cs` | Name allow-list, cookie selection, `AddTo` |
